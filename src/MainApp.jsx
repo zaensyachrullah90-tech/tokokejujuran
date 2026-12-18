@@ -122,7 +122,7 @@ export default function MainApp() {
 
   const totalBelanja = useMemo(() => {
     return Object.entries(cart).reduce((total, [id, qty]) => {
-      const p = products.find((prod) => prod.id === parseInt(id));
+      const p = products.find((prod) => prod.id === parseInt(id, 10));
       return total + (p ? hitungTotalHargaItem(p, qty) : 0);
     }, 0);
   }, [cart, products]);
@@ -135,7 +135,7 @@ export default function MainApp() {
     const filteredTransactions = transactions.filter((t) => {
       if (!filterStart && !filterEnd) return true;
       const match = t.id?.match(/\d+/);
-      const tDate = match ? new Date(parseInt(match[0])) : new Date();
+      const tDate = match ? new Date(parseInt(match[0], 10)) : new Date();
       const sDate = filterStart ? new Date(filterStart) : new Date(0);
       const eDate = filterEnd ? new Date(filterEnd) : new Date('2100-01-01');
       if (filterEnd) eDate.setHours(23, 59, 59, 999);
@@ -327,7 +327,7 @@ export default function MainApp() {
     const filteredTrx = transactions.filter((t) => {
       if (!t.id || t.metode === 'Catatan Kerugian (Sistem)') return false;
       const match = t.id.match(/\d+/);
-      const tDate = match ? new Date(parseInt(match[0])) : new Date();
+      const tDate = match ? new Date(parseInt(match[0], 10)) : new Date();
       if (filterPendapatan === 'hari_ini') return tDate.toDateString() === now.toDateString();
       if (filterPendapatan === 'minggu_ini') {
         const sevenDaysAgo = new Date(now);
@@ -526,6 +526,66 @@ export default function MainApp() {
       showToast('Gambar kurang jelas, barcode tidak ditemukan.', 'error');
     }
   };
+
+  const restoreStockAndDeleteTransaction = useCallback(
+    async (trxId) => {
+      if (!supabaseClient) return showToast('Database Sedang Tidak Terhubung!', 'error');
+      const targetTrx = transactions.find((t) => t.id === trxId);
+      if (!targetTrx) return;
+
+      const prevProducts = products;
+      const prevTransactions = transactions;
+
+      const items = Array.isArray(targetTrx.items) ? targetTrx.items : [];
+      const restoreMap = {};
+      for (const item of items) {
+        if (item?.id !== undefined && item?.qty) {
+          restoreMap[item.id] = (restoreMap[item.id] || 0) + Number(item.qty || 0);
+        }
+      }
+
+      setIsProcessing(true);
+      // Optimistic update: kembalikan stok & hapus transaksi
+      setTransactions((prev) => prev.filter((t) => t.id !== trxId));
+      setProducts((prev) =>
+        prev.map((prod) =>
+          restoreMap[prod.id]
+            ? { ...prod, stok: (prod.stok || 0) + restoreMap[prod.id] }
+            : prod
+        )
+      );
+
+      try {
+        for (const [prodIdStr, qtyRestore] of Object.entries(restoreMap)) {
+          const prodId = Number(prodIdStr);
+          const currentProd = prevProducts.find((p) => Number(p.id) === prodId);
+          if (currentProd) {
+            const nextStok = (currentProd.stok || 0) + qtyRestore;
+            const { error: updErr } = await supabaseClient
+              .from('produk')
+              .update({ stok: nextStok })
+              .eq('id', currentProd.id);
+            if (updErr) throw updErr;
+          }
+        }
+
+        const { error: delErr } = await supabaseClient
+          .from('transaksi')
+          .delete()
+          .eq('id', trxId);
+        if (delErr) throw delErr;
+
+        showToast('Transaksi dihapus & stok barang dikembalikan otomatis!', 'success');
+      } catch (err) {
+        setProducts(prevProducts);
+        setTransactions(prevTransactions);
+        showToast(`Gagal mengembalikan stok: ${err?.message || err}`, 'error');
+      } finally {
+        setIsProcessing(false);
+      }
+    },
+    [supabaseClient, transactions, products, setProducts, setTransactions, showToast]
+  );
 
   const handleSelesaiBayar = useCallback(
     async (isAuto = false, overrideMethodName = null) => {
@@ -1096,12 +1156,8 @@ export default function MainApp() {
             setIsProcessing(false);
           }}
           onDeleteSingleTransaction={async (id) => {
-            if (!window.confirm('Hapus transaksi ini?')) return;
-            setIsProcessing(true);
-            setTransactions((prev) => prev.filter((t) => t.id !== id));
-            await supabaseClient.from('transaksi').delete().eq('id', id);
-            showToast('Transaksi dihapus!', 'success');
-            setIsProcessing(false);
+            if (!window.confirm('Hapus transaksi ini dan kembalikan stok barang ke semula?')) return;
+            await restoreStockAndDeleteTransaction(id);
           }}
           onAIMutasiCheck={async (e) => {
             const file = e.target.files[0];

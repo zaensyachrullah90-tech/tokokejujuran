@@ -513,14 +513,17 @@ export default function AnalisaTab({
                 <div className="flex flex-col sm:flex-row justify-between sm:items-end mt-2 pt-2 border-t border-gray-200 gap-3">
                   <div className="flex items-center gap-2 w-full sm:w-auto">
                     <button
+                      type="button"
                       onClick={() => onEditTrx(t)}
                       className="flex-1 sm:flex-none flex items-center justify-center gap-1 px-3 py-2 bg-blue-50 text-blue-600 rounded-lg hover:bg-blue-100 transition-colors text-[10px] font-bold"
                     >
                       <Edit size={14} /> Edit
                     </button>
                     <button
+                      type="button"
+                      disabled={isProcessing}
                       onClick={() => onDeleteSingleTransaction(t.id)}
-                      className="flex-1 sm:flex-none flex items-center justify-center gap-1 px-3 py-2 bg-rose-50 text-rose-600 rounded-lg hover:bg-rose-100 transition-colors text-[10px] font-bold"
+                      className="flex-1 sm:flex-none flex items-center justify-center gap-1 px-3 py-2 bg-rose-50 text-rose-600 rounded-lg hover:bg-rose-100 transition-colors text-[10px] font-bold disabled:opacity-50"
                     >
                       <Trash2 size={14} /> Batal &amp; Kembalikan Stok
                     </button>
