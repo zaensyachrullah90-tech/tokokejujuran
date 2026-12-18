@@ -530,61 +530,89 @@ export default function MainApp() {
   const restoreStockAndDeleteTransaction = useCallback(
     async (trxId) => {
       if (!supabaseClient) return showToast('Database Sedang Tidak Terhubung!', 'error');
-      const targetTrx = transactions.find((t) => t.id === trxId);
-      if (!targetTrx) return;
+      const targetTrx = transactions.find((t) => String(t.id) === String(trxId));
+      if (!targetTrx) return showToast('Transaksi tidak ditemukan.', 'error');
 
       const prevProducts = products;
       const prevTransactions = transactions;
+      const prevLocalHistory = localHistory;
 
       const items = Array.isArray(targetTrx.items) ? targetTrx.items : [];
-      const restoreMap = {};
+      const restoreMap = new Map();
       for (const item of items) {
-        if (item?.id !== undefined && item?.qty) {
-          restoreMap[item.id] = (restoreMap[item.id] || 0) + Number(item.qty || 0);
-        }
+        if (item?.id === undefined || item?.id === null) continue;
+        const qty = Number(item.qty) || 0;
+        if (qty <= 0) continue;
+        const key = String(item.id);
+        restoreMap.set(key, (restoreMap.get(key) || 0) + qty);
       }
 
       setIsProcessing(true);
-      // Optimistic update: kembalikan stok & hapus transaksi
-      setTransactions((prev) => prev.filter((t) => t.id !== trxId));
+      setTransactions((prev) => prev.filter((t) => String(t.id) !== String(trxId)));
+      setLocalHistory((prev) => prev.filter((t) => String(t.id) !== String(trxId)));
       setProducts((prev) =>
-        prev.map((prod) =>
-          restoreMap[prod.id]
-            ? { ...prod, stok: (prod.stok || 0) + restoreMap[prod.id] }
-            : prod
-        )
+        prev.map((prod) => {
+          const addQty = restoreMap.get(String(prod.id));
+          return addQty ? { ...prod, stok: (Number(prod.stok) || 0) + addQty } : prod;
+        })
       );
 
       try {
-        for (const [prodIdStr, qtyRestore] of Object.entries(restoreMap)) {
-          const prodId = Number(prodIdStr);
-          const currentProd = prevProducts.find((p) => Number(p.id) === prodId);
-          if (currentProd) {
-            const nextStok = (currentProd.stok || 0) + qtyRestore;
+        const { error: rpcError } = await supabaseClient.rpc(
+          'restore_stock_and_delete_transaction',
+          { p_trx_id: String(targetTrx.id) }
+        );
+
+        if (rpcError) {
+          for (const [prodKey, addQty] of restoreMap.entries()) {
+            const localProd = prevProducts.find((p) => String(p.id) === prodKey);
+            const filterId = localProd ? localProd.id : Number(prodKey) || prodKey;
+
+            const { data: dbRow, error: fetchErr } = await supabaseClient
+              .from('produk')
+              .select('id, stok')
+              .eq('id', filterId)
+              .maybeSingle();
+
+            if (fetchErr) throw fetchErr;
+            if (!dbRow) continue;
+
+            const nextStok = (Number(dbRow.stok) || 0) + addQty;
             const { error: updErr } = await supabaseClient
               .from('produk')
               .update({ stok: nextStok })
-              .eq('id', currentProd.id);
+              .eq('id', dbRow.id);
+
             if (updErr) throw updErr;
           }
+
+          const { error: delErr } = await supabaseClient
+            .from('transaksi')
+            .delete()
+            .eq('id', targetTrx.id);
+
+          if (delErr) throw delErr;
         }
 
-        const { error: delErr } = await supabaseClient
-          .from('transaksi')
-          .delete()
-          .eq('id', trxId);
-        if (delErr) throw delErr;
+        const [{ data: freshProducts }, { data: freshTrx }] = await Promise.all([
+          supabaseClient.from('produk').select('*'),
+          supabaseClient.from('transaksi').select('*')
+        ]);
 
-        showToast('Transaksi dihapus & stok barang dikembalikan otomatis!', 'success');
+        if (Array.isArray(freshProducts)) setProducts(freshProducts);
+        if (Array.isArray(freshTrx)) setTransactions(freshTrx);
+
+        showToast('Struk dihapus & stok barang dikembalikan ke awal!', 'success');
       } catch (err) {
         setProducts(prevProducts);
         setTransactions(prevTransactions);
+        setLocalHistory(prevLocalHistory);
         showToast(`Gagal mengembalikan stok: ${err?.message || err}`, 'error');
       } finally {
         setIsProcessing(false);
       }
     },
-    [supabaseClient, transactions, products, setProducts, setTransactions, showToast]
+    [supabaseClient, transactions, products, localHistory, setProducts, setTransactions, showToast]
   );
 
   const handleSelesaiBayar = useCallback(
@@ -649,7 +677,6 @@ export default function MainApp() {
         });
 
         if (rpcError) {
-          // Fallback bila RPC belum dibuat di database
           const { error: insertError } = await supabaseClient.from('transaksi').insert([newTransaction]);
           if (insertError) {
             throw new Error(insertError.message || rpcError.message);
@@ -1252,3 +1279,4 @@ export default function MainApp() {
     </div>
   );
 }
+```[cite: 12]
